@@ -285,13 +285,14 @@ Returns `value` typed as a deep mock, after checking at runtime that it is one: 
 
 Recursively transforms a type so that all methods become Vitest mocks while preserving type information. Uses depth-limited recursion (5 levels) to avoid TypeScript complexity explosion on deeply nested types.
 
-- **Functions**: Become `Mock<T>`. Calls return the declared return type (use `mocked()` on results of calls you didn't provide)
+- **Functions**: Become `T & Mock<T>`: calls keep every overload and generic of `T` and return the declared return type (use `mocked()` on results of calls you didn't provide)
+- **Classes with private members**: Typed as the class too, so a mock can be passed where the class is expected
 - **Objects**: Recursively deep-mocked
 - **Primitives and Promises**: Left as their declared types
 - **Excluded properties**: `then`, `catch`, `finally` and `asymmetricMatch` are excluded: auto-mocks read them as `undefined`, so mocks aren't mistaken for Promises or Vitest matchers, and a `.catch()` on an auto-mocked result throws instead of never running
 - **Depth fallback**: At very deep nesting levels, function signatures gracefully degrade to permissive typing to avoid TypeScript complexity limits
 - **Arrays and built-ins**: arrays, `Date`, `Map`, `Set`, `RegExp`, `Error` and their weak variants keep their real types (they're never deep-mocked)
-- **Known limitations**: overloaded methods are typed by their last overload; generic methods lose their type parameters; constructor types aren't mocked; results of calls you didn't provide are auto-mocks even where the declared type is a string or a Promise (`.then()` on them throws; strict mode avoids this, see [Type accuracy](docs/type-accuracy.md))
+- **Known limitations**: with an overloaded method, the mock API (`mockReturnValue`, `mockImplementation`, ...) takes the last overload's types (calls keep all overloads); constructor types aren't mocked; results of calls you didn't provide are auto-mocks even where the declared type is a string or a Promise (`.then()` on them throws; strict mode avoids this, see [Type accuracy](docs/type-accuracy.md)). How the types work, and how they fare with Kysely: [type system deep dive](docs/type-system-deep-dive.md)
 
 #### `PartialFuncReturn<T>`
 
@@ -578,7 +579,8 @@ This library is written in TypeScript and provides full type safety:
 ## Documentation
 
 - [Type accuracy](docs/type-accuracy.md): what the types promise, why call results keep their declared types, and what types can't catch
-- [Runnable examples](docs/examples/), type-checked and run in CI: [when to use `mocked()`](docs/examples/vitest/when-to-use-mocked.test.ts) (also for [`node:test`](docs/examples/node/when-to-use-mocked.test.ts) and [Sinon](docs/examples/sinon/when-to-use-mocked.test.ts)), and [type accuracy](docs/examples/vitest/type-accuracy.test.ts)
+- [Type system deep dive](docs/type-system-deep-dive.md): how the types work, and mocking Kysely (a fluent query builder) directly
+- [Runnable examples](docs/examples/), type-checked and run in CI: [when to use `mocked()`](docs/examples/vitest/when-to-use-mocked.test.ts) (also for [`node:test`](docs/examples/node/when-to-use-mocked.test.ts) and [Sinon](docs/examples/sinon/when-to-use-mocked.test.ts)), [type accuracy](docs/examples/vitest/type-accuracy.test.ts), and [mocking Kysely](docs/examples/vitest/kysely.test.ts)
 
 ## Development
 

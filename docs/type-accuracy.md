@@ -87,3 +87,4 @@ Two more cases are trusted rather than checked:
 
 - An object your implementation returns is trusted to be the full type, as if you'd written `as User`. The partial check accepts partial objects there.
 - A class instance (or any other non-plain object) you provide as a property is used as-is, so its methods aren't mocks even though they're typed as mocks. Provide plain objects or existing mocks for nested values you want to configure.
+- A mock of a class with `private`/`#private` members is typed as that class too, so you can pass it where the class is expected. It has no private fields at runtime (nothing outside the class can read them, and its methods are mocked), and `instanceof` is false.

@@ -1,18 +1,43 @@
-# DeepMocked Type System: Design & Research
+# DeepMocked type system: design & research
 
-This document captures the research, exploration, and decisions behind the `DeepMocked` type system in `deepmocked` (originally developed as `vitest-create-mock`). The types now live in [src/core/types.ts](../src/core/types.ts), parameterized by each adapter's mock type; the logic described here is unchanged.
+How the types in [src/core/types.ts](../src/core/types.ts) work, and the research behind them. Mocking [Kysely](https://kysely.dev/), a type-safe SQL query builder, was a major motivation for this package, and it has been the stress test for its types twice: once in February 2026, when the types couldn't handle it, and again for 0.5, when they could.
 
-## Goal
+For what the types promise from a user's point of view, see [Type accuracy](type-accuracy.md).
 
-We wanted to understand how far `createMock` could be pushed with complex, real-world TypeScript types. Specifically, we set out to mock [Kysely](https://kysely.dev/) — a type-safe SQL query builder with deeply nested, heavily overloaded generic method chains — to prove that `createMock` could handle advanced patterns out of the box.
+## How the types work
 
-Along the way, we wanted to improve the type system to be more robust without sacrificing the simple, zero-config DX that makes `createMock` useful.
+Every type takes a `MockKind` (`M`) that each adapter extends to supply its library's mock type, so they're written once for Vitest, `node:test` and Sinon. `MockOf<M, F>` is the library's mock type for a function `F` (`Mock<F>` for Vitest).
 
-## What We Explored
+### Functions: the real signature plus the mock API
 
-### Kysely as a Stress Test
+A mocked function is `F & MockOf<M, F>`: the function's own type, intersected with the library's mock type.
 
-Kysely's query builder uses a pattern like:
+- Calls use `F` itself, so every overload and generic is kept, and calls return their **declared** return type. A call you didn't provide returns an auto-mock, a call you did returns your own value, and no type can know which: see [Type accuracy](type-accuracy.md#why-call-results-have-their-declared-type). `mocked()` reaches into auto-mocked results.
+- The mock API comes from the library. Vitest's `Mock<F>` types `mockImplementation`/`mockReturnValue` by the last overload, so with an overloaded `F` those take the last overload's types.
+
+Before 0.5, calls returned deep mocks, so mocked functions were rebuilt as `(...args: Parameters<F>) => DeepMocked<ReturnType<F>>`. That kept only the last overload and dropped generics, and intersecting `F` back in wasn't possible: its own signatures would have won and returned non-mocks.
+
+### Objects: mapped, plus the class itself when it's nominal
+
+An object type becomes a mapped type: functions become mocked functions as above, nested objects are deep-mocked, and primitives, Promises, arrays and built-ins (`Date`, `Map`, ...) keep their declared types.
+
+A class with `private` or `#private` members is nominal: only an instance of that class is assignable to it, and a mapped type can't copy those members. For such a class, the mapped type is intersected with the class itself, so a mock of it can be passed wherever the class is expected (`Kysely<Database>`, for one). The check is "is a plain mapped copy of `T` assignable to `T`?": if not, `T` is nominal.
+
+This is a type-level promise like the others: the mock has no private fields at runtime, but outside code can't read them, and the methods that would are mocked. `instanceof` is still false.
+
+### Depth limit
+
+Nested properties are deep-mocked up to 5 levels (`DefaultDepth`, a tuple whose length is the depth left). At depth 1, functions become permissive (`(...args: any[]) => any` plus the mock API), and at depth 0 the type is `any`. This bounds the cost of very deep or recursive types. Calls don't use up depth, since they return declared types, and `mocked()` starts a fresh 5 levels.
+
+### Promises, excluded properties, partials
+
+- **Promises** keep their declared type as properties and call results. `mocked(promise)` gives `Promise<DeepMocked<T>>`, matching what awaiting an auto-mock gives at runtime.
+- **Excluded properties:** `then`, `catch`, `finally` and `asymmetricMatch` are left out of the mapped type, matching the runtime, where auto-mocks read them as `undefined`. Otherwise auto-mocks would look like Promises (and `await` would hang) or like Vitest's asymmetric matchers, and a `.catch()` on an auto-mocked result would silently never run.
+- **Partials** are checked recursively by `PartialValue`: a function's implementation is checked down to its return value, nested objects as partials or existing mocks, Promises and arrays by their contents. `void` counts as nothing, so `() => {}` is accepted for a `void` method.
+
+## Kysely, round 1 (February 2026)
+
+Kysely's query builder chains calls, each returning a new builder type with updated generics, and many methods have 10 or more overloads:
 
 ```typescript
 db.selectFrom('users')
@@ -21,172 +46,57 @@ db.selectFrom('users')
 	.executeTakeFirst();
 ```
 
-Each method returns a new builder type with updated generics, and many methods have 10+ overloads. This makes Kysely one of the most complex type signatures in the TypeScript ecosystem.
+We wrote 21 tests covering SELECT, INSERT, UPDATE, DELETE, JOINs, subqueries and transactions. **All 21 passed at runtime**: the proxy handled chaining fine. The types didn't. TypeScript (5.x at the time) gave up with `Expression produces a union type that is too complex to represent`. We tried:
 
-We wrote 21 tests covering SELECT, INSERT, UPDATE, DELETE, JOINs, subqueries, and transactions. **All 21 tests passed at runtime** — the proxy-based mock handled chaining perfectly. The problem was entirely at the type level.
+1. **`@ts-nocheck`:** works, but defeats the purpose.
+2. **Intersecting our mock type with Kysely's:** failed, because the deep-mocked signatures conflicted with Kysely's own.
+3. **Depth-limited recursion:** helped, but Kysely's overloads still exceeded the limits at any depth.
+4. **Permissive functions at all depths:** fixed Kysely, but made `mock.switchToHttp()` return `any` for everyday interfaces too.
 
-### TypeScript Complexity Limits
+The deciding principle: "Failing to mock Kysely is more acceptable than losing the simpler types." We kept depth-limited recursion, with permissive functions only at the deepest levels, and stopped there. Kysely's own docs agree: its [CONTRIBUTING.md](https://github.com/kysely-org/kysely/blob/master/CONTRIBUTING.md) says "No mocks. Everything is tested against real database instances", and [issue #801](https://github.com/kysely-org/kysely/issues/801) discusses why mocking the chainable API is impractical.
 
-Kysely's overloaded methods produce massive union types. TypeScript hit its internal limit:
+## Kysely, round 2 (0.5)
 
-```
-Expression produces a union type that is too complex to represent.
-```
+0.5.0 typed call results as declared rather than as deep mocks, for accuracy. That also removed the reason round 1 failed: the types no longer rebuild every builder a chain returns. So we tried Kysely again, with TypeScript 7.0 and Kysely 0.29: four scenarios (select, insert, join, transaction), each calling code that takes a `Kysely<Database>`.
 
-We explored several approaches to work around this:
+| Types                                  | Type errors | Instantiations | What failed                                                     |
+| -------------------------------------- | ----------- | -------------- | --------------------------------------------------------------- |
+| 0.3.0 (calls return deep mocks)        | 7           | 476,644        | builder methods lost overloads; mock not assignable to `Kysely` |
+| 0.5.0 (declared call results)          | 10          | 130,286        | `mocked()` builders lost overloads; not assignable              |
+| + mocked functions as `F & Mock<F>`    | 4           | 74,915         | not assignable to `Kysely` (`#private`)                         |
+| + nominal classes intersected with `T` | **0**       | 86,149         |                                                                 |
 
-1. **`@ts-nocheck`** — Works but defeats the purpose. If consumers need this, we've failed at absorbing complexity.
+"Too complex to represent" didn't come back with either version on TypeScript 7. The remaining failures were overloads, which a mapped signature can't keep, and Kysely's `#private` fields, which nothing but an instance satisfies. Fixing both made Kysely work and also helps everyday code: overloaded and generic methods are typed correctly, and classes with private members can be mocked and passed around. On this repo's own tests the two changes cost about 3% more type instantiations.
 
-2. **MockProxy intersection types** — Attempted to intersect our mock type with Kysely's types. Failed because conflicting function signatures in the union couldn't be resolved.
+## Recipe: mocking a fluent library
 
-3. **Depth-limited recursion** — Used tuple types to cap how deep the type system recurses. Helped reduce the scope of type expansion, but Kysely's overloads still exceeded limits at any depth.
+Two options, in order of preference.
 
-4. **Permissive function typing at all depths** — Made all mocked functions accept `(...args: any[]) => any`. This fixed Kysely but **broke simple interfaces**: `mock.switchToHttp()` returned `any` instead of its proper type. This was the critical finding — we couldn't sacrifice DX for simple cases to support an edge case.
-
-### The Key Tradeoff
-
-> "We can't lose simpler test types like `const httpContext = mock.switchToHttp()` to become `any`. Failing to mock Kysely is more acceptable than losing the simpler types."
-
-This became the guiding principle: **protect simple interfaces first**. Complex libraries that exceed TypeScript's limits are an acceptable boundary.
-
-### Kysely's Own Recommendation
-
-Before committing to more work, we checked Kysely's official docs and found they explicitly recommend **not mocking Kysely**:
-
-- [CONTRIBUTING.md](https://github.com/kysely-org/kysely/blob/master/CONTRIBUTING.md): _"No mocks. Everything is tested against real database instances."_
-- [GitHub Issue #801](https://github.com/kysely-org/kysely/issues/801): Community discussion confirms mocking the chainable API is impractical.
-- Their recommended testing approach: use real databases (SQLite for unit tests) or wrap Kysely behind a repository layer and mock the wrapper.
-
-This validated our decision to not chase Kysely compatibility.
-
-## What We Ended Up With
-
-We kept the type improvements that emerged from the exploration — they benefit everyday interfaces without any downsides.
-
-### Depth-Limited Recursion
-
-The type system now uses tuple types to track recursion depth:
+**1. Wrap it in a repository you own, and mock that.** This is what Kysely recommends, and it's still the better design: your code depends on what it needs, the mock needs no knowledge of the query builder, and the repository is tested against a real database.
 
 ```typescript
-type DecrementDepth<D extends number[]> = D extends [unknown, ...infer Rest]
-	? Rest extends number[]
-		? Rest
-		: []
-	: [];
-
-type DefaultDepth = [1, 1, 1, 1, 1]; // 5 levels
-```
-
-- **At depths 2-5**: Full typing with `Parameters<T>`, `ReturnType<T>`, and `Mock<T>`.
-- **At depths 0-1**: Falls back to permissive `(...args: any[]) => any & Mock` to avoid complexity explosion.
-- **At depth 0**: Returns `any` entirely, allowing continued chaining without type errors.
-
-For typical interfaces (2-3 levels of nesting), this is invisible — everything is fully typed. The fallback only kicks in for extremely deep chains.
-
-### Promise Special Handling
-
-Previously, `Promise<T>` would be deeply mocked like any other object, which broke `await`:
-
-```typescript
-// Before: TypeScript confused by mocked 'then' property
-const result = await mock.fetchData(); // type error
-
-// After: Promise<T> unwraps correctly
-const result = await mock.fetchData(); // properly typed
-```
-
-The fix:
-
-```typescript
-type DeepMockedWithDepth<T, D extends number[]> =
-  // ...
-  T extends Promise<infer U>
-    ? Promise<DeepMockedWithDepth<U, DecrementDepth<D>>>
-    : // ... normal mapped type
-```
-
-### Excluded Properties
-
-`then` and `asymmetricMatch` are excluded from the mapped type, matching what the runtime proxy already does:
-
-```typescript
-type ExcludedMockProperties = 'then' | 'asymmetricMatch';
-```
-
-- **`then`**: Prevents mocks from being treated as thenables by the runtime.
-- **`asymmetricMatch`**: Prevents interference with Vitest's matcher system.
-
-### Double Cast on Return
-
-The `createMock` return now uses `as unknown as DeepMocked<T>` instead of a direct cast. This is necessary because the conditional types in `DeepMockedWithDepth` prevent TypeScript from directly asserting the proxy result.
-
-## Summary
-
-| Approach                                           | Outcome                                               |
-| -------------------------------------------------- | ----------------------------------------------------- |
-| Mock Kysely with `@ts-nocheck`                     | Works but poor DX                                     |
-| Mock Kysely with intersection types                | Failed — conflicting signatures                       |
-| Depth-limited recursion                            | Helped but insufficient for Kysely's overloads        |
-| Permissive typing everywhere                       | Fixed Kysely, broke simple interfaces                 |
-| **Depth-limited + permissive at deep levels only** | **Kept — protects simple types, gracefully degrades** |
-| **Promise special handling**                       | **Kept — fixes await on mocked async functions**      |
-| **Excluded properties in types**                   | **Kept — aligns types with runtime proxy behavior**   |
-
-The type system now handles 5 levels of nesting with full type safety, gracefully falls back for deeper chains, correctly handles Promises, and excludes properties that would interfere with runtime behavior. Libraries like Kysely that exceed TypeScript's complexity limits remain unsupported at the type level — this is an acceptable boundary given Kysely's own recommendation to not mock it.
-
-## Recipe: Mocking Fluent / Chainable Libraries
-
-If you're working with a fluent API like Kysely, Prisma, Knex, or similar query builders, **don't mock the library directly**. Instead, define a narrow, app-owned interface and mock that.
-
-### The Problem
-
-Fluent builders return a new builder type at every step, with heavily overloaded generics. TypeScript can't expand these deeply enough without hitting complexity limits — and this is true for any mocking library, not just `createMock`.
-
-### The Pattern
-
-Instead of this:
-
-```typescript
-// Don't do this — mocking the full Kysely surface
-import type { Kysely } from 'kysely';
-
-const db = createMock<Kysely<Database>>();
-// TypeScript: "Expression produces a union type that is too complex"
-```
-
-Define a repository interface that owns the contract:
-
-```typescript
-// Define what your app actually needs
 interface UserRepository {
 	findById(id: number): Promise<User | undefined>;
-	findByEmail(email: string): Promise<User | undefined>;
-	create(user: NewUser): Promise<User>;
-	update(id: number, changes: Partial<User>): Promise<User>;
-	delete(id: number): Promise<void>;
 }
+
+const users = createMock<UserRepository>();
+users.findById.mockResolvedValue(ada);
 ```
 
-Then mock the interface:
+**2. Mock it directly**, when the query is the thing under test or a wrapper isn't worth it. Each builder call you didn't provide returns an auto-mock, so walk the chain with `mocked()` and provide the last step:
 
 ```typescript
-const repo = createMock<UserRepository>();
+const db = createMock<Kysely<Database>>();
 
-repo.findById.mockResolvedValueOnce({
-	id: 1,
-	name: 'Alice',
-	email: 'alice@example.com',
-});
+const query = mocked(mocked(db.selectFrom('user')).selectAll());
+mocked(query.where('id', '=', 1)).executeTakeFirst.mockResolvedValue(ada);
 
-const user = await repo.findById(1);
-expect(user?.name).toBe('Alice');
+expect(await findUser(db, 1)).toBe(ada); // findUser takes a Kysely<Database>
+expect(query.where).toHaveBeenCalledWith('id', '=', 1);
 ```
 
-### Why This Works
+- Every call keeps Kysely's own checks: `query.where('nope', '=', 1)` is a compile error.
+- An auto-mocked call returns the same auto-mock whatever its arguments, so the stub above applies to any `where()`. Check the arguments with assertions.
+- For transactions, run the callback with your own mock: `mocked(db.transaction()).execute.mockImplementation(async (callback) => callback(createMock<Transaction<Database>>()))`.
 
-1. **Your interface is simple** — flat methods with concrete types, no overloaded generics.
-2. **Full type safety** — `createMock` handles these interfaces perfectly.
-3. **Better architecture** — your business logic depends on an abstraction, not a library. Swapping Kysely for Drizzle or raw SQL only changes the repository implementation, not every test.
-4. **Kysely agrees** — their own docs recommend testing against real databases or wrapping behind an abstraction layer.
-
-This pattern applies to any library with a complex fluent API: Prisma's query builders, Knex chains, TypeORM query builders, etc. Mock the boundary you own, not the library you consume.
+Both options as runnable tests: [examples/vitest/kysely.test.ts](examples/vitest/kysely.test.ts). The same applies to Prisma, Knex, TypeORM's query builder and other fluent APIs.
