@@ -869,6 +869,44 @@ describe('Mocks', () => {
 			made('wrong');
 		});
 
+		it('should keep overloads and generics of mocked methods', () => {
+			interface Store {
+				get<T>(key: string): T;
+				find(id: number): string;
+				find(name: string): string[];
+			}
+			const mock = createMock<Store>();
+
+			expectTypeOf(mock.get<number>).returns.toEqualTypeOf<number>();
+			expectTypeOf(mock.find(1)).toEqualTypeOf<string>();
+			expectTypeOf(mock.find('a')).toEqualTypeOf<string[]>();
+
+			// The mock API is Vitest's Mock<T>, typed by the last overload
+			mock.find.mockReturnValue(['a']);
+			expect(mock.find('a')).toEqual(['a']);
+			expect(mock.find).toHaveBeenCalledWith('a');
+		});
+
+		it('should be assignable to classes with private members', () => {
+			class Db {
+				#connection = 1;
+				private secret = 2;
+
+				query(sql: string): number {
+					return sql.length + this.#connection + this.secret;
+				}
+			}
+			const run = (db: Db) => db.query('select 1');
+			const mock = createMock<{ db: Db }>();
+
+			mock.db.query.mockReturnValue(3);
+
+			// Only a Db instance satisfies `#connection`/`private`: the mock is typed as one
+			expect(run(mock.db)).toBe(3);
+			expect(run(createMock<Db>())).toBeTypeOf('function');
+			expectTypeOf(mock.db).toExtend<Db>();
+		});
+
 		it('should accept implementations that return nothing', async () => {
 			interface Mailer {
 				send: (to: string) => Promise<void>;

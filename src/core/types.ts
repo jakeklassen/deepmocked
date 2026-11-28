@@ -137,12 +137,13 @@ type DefaultDepth = [1, 1, 1, 1, 1];
 /**
  * Helper type for mocked functions with depth-aware typing.
  *
- * Calls return the function's declared return type, never a mock: a call returns an
- * auto-mock only when it wasn't stubbed, and a type can't know that. Use `mocked()` to
- * reach into an unstubbed call's auto-mock; it checks at runtime.
+ * The function's own type `T`, intersected with the library's mock type: calls keep
+ * every overload and generic of `T` and return its declared return type, never a mock
+ * (a call returns an auto-mock only when it wasn't provided, and a type can't know
+ * that). Use `mocked()` to reach into an auto-mocked result; it checks at runtime.
  *
- * At deeper depths (approaching 0): Falls back to permissive typing to avoid
- * TypeScript complexity explosion with heavily nested types like Kysely.
+ * At deeper depths (approaching 0): Falls back to permissive typing to bound the cost
+ * of very deeply nested types.
  */
 type MockedFunctionWithDepth<
 	T extends AnyFunction,
@@ -152,8 +153,8 @@ type MockedFunctionWithDepth<
 	? // At depth 0-1: use permissive typing to avoid complexity explosion
 		// oxlint-disable-next-line typescript/no-explicit-any -- permissive fallback for deep nesting
 		((...args: any[]) => any) & MockOf<M, AnyFunction>
-	: // At higher depths: use full typing for good DX
-		((...args: Parameters<T>) => ReturnType<T>) & MockOf<M, T>;
+	: // At higher depths: the real signature(s), plus the library's mock API
+		T & MockOf<M, T>;
 
 /**
  * What `mocked()` returns for a value of type `T`. Unlike a property value, it can
@@ -191,10 +192,21 @@ type MockedCallable<
 type ExcludedMockProperties = 'then' | 'catch' | 'finally' | 'asymmetricMatch';
 
 /**
+ * `T` itself when `T` is nominal: a class with `private`/`#private` members, which only
+ * an instance of that class is assignable to. A mapped type can't copy those members,
+ * so without this a mock of such a class couldn't be passed where the class is expected.
+ * `unknown` (no-op in an intersection) for everything else.
+ */
+type Nominal<T> = T extends AnyFunction
+	? unknown
+	: { [K in keyof T]: T[K] } extends T
+		? unknown
+		: T;
+
+/**
  * Depth-limited version of DeepMocked that stops recursing when depth reaches 0.
  * When depth is exhausted, returns `any` to allow continued chaining without
- * type errors. This is necessary for extremely complex types like Kysely's
- * query builders which have deeply nested generic overloads.
+ * type errors. Only nested properties use up depth; calls return declared types.
  *
  * Special handling:
  * - Promises (as passed to `mocked()`): Promise<DeepMocked<T>> instead of deeply mocking
@@ -232,7 +244,7 @@ type DeepMockedWithDepth<
 										  >
 										| Nullish<T[K]>
 									: T[K];
-			};
+			} & Nominal<T>;
 
 /**
  * Recursively transforms a type into a deeply mocked version, using the mock type

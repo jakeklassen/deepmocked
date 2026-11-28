@@ -23,6 +23,25 @@ export async function usage(): Promise<string> {
 	service.save(1);
 	// @ts-expect-error a number is not an implementation
 	createMock<UserService>({ save: 1 });
+	// Overloads and generics survive, and classes with private members are satisfied
+	interface Store {
+		get<T>(key: string): T;
+		find(id: number): string;
+		find(name: string): string[];
+	}
+	const store = createMock<Store>();
+	const one: number = store.get<number>('a');
+	const many: string[] = store.find('a');
+	void [one, many];
+	class Db {
+		#connection = 1;
+		query(): number {
+			return this.#connection;
+		}
+	}
+	const db: Db = createMock<Db>();
+	void db;
+
 	// Implementations returning nothing are accepted
 	createMock<{ log: () => void; flush: () => Promise<void> }>({
 		log: () => {},

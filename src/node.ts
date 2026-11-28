@@ -20,9 +20,8 @@ export type { MockOptions };
  * Gives every mocked function `node:test`'s `.mock` context. Internal: not part of the
  * public API.
  *
- * Deliberately not `node:test`'s `Mock<F>`, which is `F & { mock }`: re-intersecting the
- * original `F` lets its own signatures (and overloads) win over the deeply mocked one,
- * so return values would lose their mocks.
+ * Just the `.mock` context: the core intersects the function type `F` itself, so this
+ * adds up to `node:test`'s own `Mock<F>` (`F & { mock }`).
  */
 interface NodeMockKind extends MockKind {
 	readonly mock: this['fn'] extends infer F extends AnyFunction
