@@ -864,6 +864,33 @@ describe('Mocks', () => {
 			made('wrong');
 		});
 
+		it('should accept implementations that return nothing', async () => {
+			interface Mailer {
+				send: (to: string) => Promise<void>;
+			}
+			interface Service {
+				log: (message: string) => void;
+				save: () => Promise<void>;
+				getMailer: () => Mailer;
+				done: void;
+			}
+			const mailer: Mailer = { send: async () => {} };
+
+			const mock = createMock<Service>({
+				log: () => {},
+				save: async () => {},
+				getMailer: () => mailer,
+			});
+			createMock<Service>({ getMailer: () => ({ send: async () => {} }) });
+
+			mock.log('hi');
+			await mock.save();
+
+			expect(mock.getMailer()).toBe(mailer);
+			expect(mock.log).toHaveBeenCalledWith('hi');
+			expectTypeOf(mock.done).toEqualTypeOf<void>();
+		});
+
 		it('should keep members that are only null or undefined as they are', () => {
 			const mock = createMock<{ none: null; missing: undefined }>({
 				none: null,

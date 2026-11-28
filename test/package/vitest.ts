@@ -20,6 +20,11 @@ export async function usage(): Promise<string> {
 	service.save(1);
 	// @ts-expect-error a number is not an implementation
 	createMock<UserService>({ save: 1 });
+	// Implementations returning nothing are accepted
+	createMock<{ log: () => void; flush: () => Promise<void> }>({
+		log: () => {},
+		flush: async () => {},
+	});
 	// Explicit undefined is allowed where the type allows it (checked with
 	// exactOptionalPropertyTypes on)
 	createMock<{ save: ((name: string) => boolean) | undefined }>({

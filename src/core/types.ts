@@ -91,8 +91,16 @@ type IsAny<T> = 0 extends 1 & T ? true : false;
 /** The `null` and `undefined` members of `T`, kept on mocked members so narrowing stays required. */
 type Nullish<T> = Extract<T, null | undefined>;
 
-/** Whether `T` is nothing but `null` and/or `undefined` (its non-nullable part is `never`). */
-type IsOnlyNullish<T> = [NonNullable<T>] extends [never] ? true : false;
+/**
+ * Whether `T` is nothing but `null`, `undefined` and/or `void`. `void` needs its own
+ * check: `NonNullable<void>` is `void & {}`, which would otherwise pass as an object
+ * (and demand a partial of `void` from an implementation returning nothing).
+ */
+type IsOnlyNullish<T> = [NonNullable<T>] extends [never]
+	? true
+	: [T] extends [void]
+		? true
+		: false;
 
 /**
  * Built-in classes the runtime never deep-mocks (it only wraps plain objects), so their
