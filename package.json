@@ -54,7 +54,7 @@
 		"format": "oxfmt .",
 		"format:check": "oxfmt --check .",
 		"test": "vitest",
-		"test:node": "tsdown && node --test src/node.test.ts src/sinon.test.ts",
+		"test:node": "tsdown && node --test src/node.test.ts src/sinon.test.ts docs/examples/node/*.test.ts docs/examples/sinon/*.test.ts",
 		"check:package": "node scripts/check-package.mjs",
 		"typecheck": "tsc --noEmit",
 		"release": "bumpp && npm publish",

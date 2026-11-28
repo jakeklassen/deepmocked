@@ -16,11 +16,12 @@
 		"isolatedModules": true,
 		"verbatimModuleSyntax": true,
 		"skipLibCheck": true,
-		// Tests that import the package by name (e.g. src/node.test.ts, which runs under
-		// `node --test` against dist/) type-check against the source instead
+		// Tests and docs examples import the package by name, as consumers do. They
+		// type-check against the source; at runtime, Vitest aliases the name to the source
+		// (vitest.config.ts) and `node --test` resolves it to dist/ via `exports`
 		"paths": {
 			"deepmocked/*": ["./src/*.ts"]
 		}
 	},
-	"include": ["src"]
+	"include": ["src", "docs"]
 }

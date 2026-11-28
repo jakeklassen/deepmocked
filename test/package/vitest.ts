@@ -1,5 +1,5 @@
 // Type-checked by scripts/check-package.mjs against the packed tarball, as a consumer.
-import { createMock, type DeepMocked } from 'deepmocked/vitest';
+import { createMock, mocked, type DeepMocked } from 'deepmocked/vitest';
 import { vi } from 'vitest';
 
 interface UserService {
@@ -12,8 +12,11 @@ export async function usage(): Promise<string> {
 		save: vi.fn(() => true),
 	});
 
+	// Unstubbed: getUser() resolves to an auto-mock, reached with mocked()
+	mocked(await service.getUser(1)).load.mockReturnValue(2);
 	service.getUser.mockResolvedValue({ name: 'Ada', load: () => 1 });
 	service.save.mockImplementation((name) => name.length > 0);
+	// @ts-expect-error call results are typed as declared, not as mocks
 	(await service.getUser(1)).load.mockReturnValue(2);
 
 	// @ts-expect-error wrong argument type

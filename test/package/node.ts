@@ -1,7 +1,7 @@
 // Type-checked by scripts/check-package.mjs against the packed tarball, as a consumer.
 import { mock } from 'node:test';
 
-import { createMock, type DeepMocked } from 'deepmocked/node';
+import { createMock, mocked, type DeepMocked } from 'deepmocked/node';
 
 interface UserService {
 	getUser: (id: number) => Promise<{ name: string; load: () => number }>;
@@ -18,6 +18,8 @@ export async function usage(): Promise<number> {
 		load: () => 1,
 	}));
 	service.save.mock.mockImplementation((name) => name.length > 0);
+	mocked(await service.getUser(1)).load.mock.callCount();
+	// @ts-expect-error call results are typed as declared, not as mocks
 	(await service.getUser(1)).load.mock.callCount();
 
 	// @ts-expect-error wrong argument type

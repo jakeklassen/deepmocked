@@ -1,6 +1,6 @@
 # deepmocked
 
-Type-safe, deeply mocked objects for TypeScript tests. `createMock<T>()` gives you a `T` where every method is a mock and every nested property and return value is mocked automatically.
+Type-safe, deeply mocked objects for TypeScript tests. `createMock<T>()` gives you a `T` where every method is a mock, every nested property is mocked automatically, and calls you don't provide return mocks too. The types never promise a mock where there isn't one: see [Type accuracy](docs/type-accuracy.md).
 
 `deepmocked` has a mock-library-agnostic core with one adapter per mock library, imported by path:
 
@@ -21,7 +21,8 @@ It started as a port of [@golevelup/ts-jest](https://github.com/golevelup/nestjs
 - 🎭 **Partial Mocking** - Provide only the properties you need to mock
 - 🔒 **Strict Mode** - Optional strict mode to catch unmocked method calls
 - 🧩 **Proxy-Based** - Efficient proxy-based implementation with caching
-- ✨ **Promise Support** - Automatically handles async/await and promises
+- ✨ **Promise Support** - Calls you don't provide can be awaited
+- ✅ **Accurate Types** - Call results keep their declared types; `mocked()` reaches into auto-mocked ones, checked at runtime
 
 ## Installation
 
@@ -44,6 +45,20 @@ bun add -d deepmocked
 Each adapter uses the mock library you already have installed (`vitest` for `deepmocked/vitest`); none of them are installed for you. `deepmocked/node` needs nothing beyond Node itself (and `@types/node` for types). `deepmocked/sinon` needs `sinon` 22 (and `@types/sinon` for types).
 
 `deepmocked` is ESM-only: import it from ES modules. Modern Node can `require()` it, and TypeScript allows that from CommonJS files under `module: nodenext`, but not under the older `module: node16`. With `deepmocked/sinon`, import Sinon as ESM too: Sinon's CommonJS and ESM builds have separate default sandboxes, so a `sinon.reset()` from `require('sinon')` doesn't reach these mocks.
+
+### Upgrading from 0.4
+
+0.5.0 types call results as their declared type instead of as deep mocks, because a call you provided returns your own value, which isn't a mock. Where you used the mock API on a call result, wrap the call in `mocked()` (see [Return values and `mocked()`](#return-values-and-mocked)):
+
+```diff
+- import { createMock } from 'deepmocked/vitest';
++ import { createMock, mocked } from 'deepmocked/vitest';
+
+- ctx.switchToHttp().getRequest.mockReturnValue(request);
++ mocked(ctx.switchToHttp()).getRequest.mockReturnValue(request);
+```
+
+Each compile error this causes is either one of those (add `mocked()`) or a call you provided, which would have crashed at runtime (use your own value instead). Also new: `.catch()` and `.finally()` on an auto-mocked async result throw instead of silently never running your handler, and Promise-typed properties keep their declared type.
 
 ### Migrating from `vitest-create-mock`
 
@@ -135,6 +150,108 @@ userService.deleteUser.rejects(new Error('forbidden'));
 
 The rest of this README uses Vitest in its examples.
 
+## Return values and `mocked()`
+
+A call's result is typed as its declared type, not as a mock: when you provided the call (in the partial, or with `mockReturnValue` and friends), it returns your own value, and a type can't know whether you did. `mocked(value)` types a value as a deep mock after checking at runtime that it is one, so you can use the mock API on an auto-mocked result.
+
+**When to use it:** look at how you reach the thing you want to use mock methods on (`mockReturnValue`, `.mock.calls`, ...).
+
+- **Only dots from the mock** (`m.repo.find`): no `mocked()`. A mock's methods and nested properties are always mocks.
+- **Through a call** (`m.getMailer().send`):
+  - **You didn't provide the call:** it returns an auto-mock. Wrap the call: `mocked(m.getMailer()).send`.
+  - **You provided it:** it returns your own value. Keep it in a variable and use that, no `mocked()`.
+
+Here is an example with a small function under test, so you can see who makes each call. Runnable versions: [Vitest](docs/examples/vitest/when-to-use-mocked.test.ts), [`node:test`](docs/examples/node/when-to-use-mocked.test.ts), [Sinon](docs/examples/sinon/when-to-use-mocked.test.ts).
+
+```typescript
+import { createMock, mocked } from 'deepmocked/vitest';
+
+interface User {
+	email: string;
+}
+interface Repo {
+	find: (id: number) => User | undefined;
+}
+interface Mailer {
+	send: (to: string) => Promise<void>;
+}
+interface Svc {
+	repo: Repo; // a property
+	getMailer: () => Mailer; // a call
+}
+
+const ada: User = { email: 'ada@example.com' };
+
+// The code under test: it makes the calls, the tests set them up and check them
+async function welcome(svc: Svc, id: number): Promise<boolean> {
+	const user = svc.repo.find(id); // only dots
+	if (!user) return false;
+	await svc.getMailer().send(user.email); // through a call
+	return true;
+}
+```
+
+**1. Nothing provided: reach through the call with `mocked()`**
+
+```typescript
+it('sends a welcome email', async () => {
+	const m = createMock<Svc>();
+
+	// Arrange
+	m.repo.find.mockReturnValue(ada); // only dots: no mocked()
+	mocked(m.getMailer()).send.mockResolvedValue(undefined); // through a call: mocked()
+
+	// Act: welcome() calls m.repo.find(1), then m.getMailer().send('ada@example.com')
+	const sent = await welcome(m, 1);
+
+	// Assert
+	expect(sent).toBe(true);
+	expect(m.repo.find).toHaveBeenCalledWith(1);
+	expect(mocked(m.getMailer()).send).toHaveBeenCalledWith('ada@example.com');
+});
+```
+
+This works because a call you didn't provide returns **the same** auto-mock every time, so the mailer configured in Arrange is the one `welcome()` gets. The catch: your own `mocked(m.getMailer())` calls are calls too. `m.getMailer` was called 3 times here (twice by the test, once by `welcome()`), so `toHaveBeenCalledTimes(1)` would fail.
+
+**2. Provided: keep your own variable, no `mocked()` (recommended)**
+
+```typescript
+it('sends a welcome email (my own mailer)', async () => {
+	const mailer = createMock<Mailer>();
+	const m = createMock<Svc>({ getMailer: () => mailer });
+
+	m.repo.find.mockReturnValue(ada);
+
+	const sent = await welcome(m, 1);
+
+	expect(sent).toBe(true);
+	expect(mailer.send).toHaveBeenCalledWith('ada@example.com'); // your variable
+	expect(m.getMailer).toHaveBeenCalledTimes(1); // exact: the test never called it
+});
+```
+
+Whenever you'll configure or check what a call returns, prefer this: it avoids the call-count catch and says where the mailer came from.
+
+**3. The mistake `mocked()` catches**
+
+```typescript
+it('provided a plain object', async () => {
+	const m = createMock<Svc>({
+		getMailer: () => ({ send: async () => {} }), // a plain object: send is NOT a mock
+	});
+	m.repo.find.mockReturnValue(ada);
+
+	await welcome(m, 1);
+
+	m.getMailer().send.mock.calls; // ❌ compile error: getMailer() is typed as a Mailer
+	mocked(m.getMailer()); // 💥 TypeError: mocked() expects a mock, but received an object that isn't a mock
+});
+```
+
+Up to 0.4.0, the first line compiled and then crashed. If you want calls on a returned value recorded, return a mock from your implementation (`getMailer: () => createMock<Mailer>()`, or `vi.fn()` for a function).
+
+In one sentence: **if you didn't provide it and you reach it through a call, wrap the call in `mocked()`; otherwise you already have it, or it's already a mock.** Why it works this way, and what types can't catch (such as `.then()` on an auto-mocked async result): [Type accuracy](docs/type-accuracy.md).
+
 ## API
 
 ### `createMock<T>(partial?, options?)`
@@ -158,20 +275,23 @@ Creates a deeply mocked object of type `T`.
 
 A `DeepMocked<T>` object where all methods are Vitest mocks and all properties are accessible.
 
+### `mocked(value)`
+
+Returns `value` typed as a deep mock, after checking at runtime that it is one: an auto-mock, or a mock function from the adapter's library. Otherwise it throws a `TypeError`. Use it on results of calls you didn't provide: see [Return values and `mocked()`](#return-values-and-mocked). Every adapter exports one, typed with its library's mocks.
+
 ### Types
 
 #### `DeepMocked<T>`
 
 Recursively transforms a type so that all methods become Vitest mocks while preserving type information. Uses depth-limited recursion (5 levels) to avoid TypeScript complexity explosion on deeply nested types.
 
-- **Functions**: Become `Mock<T>` with return types recursively deep-mocked
-- **Promises**: Unwrapped correctly — `Promise<T>` becomes `Promise<DeepMocked<T>>`
+- **Functions**: Become `Mock<T>`. Calls return the declared return type (use `mocked()` on results of calls you didn't provide)
 - **Objects**: Recursively deep-mocked
-- **Primitives**: Left as-is
-- **Excluded properties**: `then` and `asymmetricMatch` are excluded to prevent interference with Promise detection and Vitest matchers
+- **Primitives and Promises**: Left as their declared types
+- **Excluded properties**: `then`, `catch`, `finally` and `asymmetricMatch` are excluded: auto-mocks read them as `undefined`, so mocks aren't mistaken for Promises or Vitest matchers, and a `.catch()` on an auto-mocked result throws instead of never running
 - **Depth fallback**: At very deep nesting levels, function signatures gracefully degrade to permissive typing to avoid TypeScript complexity limits
 - **Arrays and built-ins**: arrays, `Date`, `Map`, `Set`, `RegExp`, `Error` and their weak variants keep their real types (they're never deep-mocked)
-- **Known limitations**: overloaded methods are typed by their last overload; generic methods lose their type parameters; constructor types aren't mocked; values your own implementations return are typed as mocks although they're returned as-is; an unstubbed async call can be awaited but its result has no working `.then()`; with Sinon, `onCall()` and `onFirstCall()`/... return Sinon's own behavior type, so calling through them loses deep-mocked return types (other chaining methods like `withArgs()` and `returns()` keep them)
+- **Known limitations**: overloaded methods are typed by their last overload; generic methods lose their type parameters; constructor types aren't mocked; results of calls you didn't provide are auto-mocks even where the declared type is a string or a Promise (`.then()` on them throws; strict mode avoids this, see [Type accuracy](docs/type-accuracy.md))
 
 #### `PartialFuncReturn<T>`
 
@@ -245,7 +365,7 @@ const request = context.switchToHttp().getRequest();
 expect(request.headers.authorization).toBe('Bearer token');
 ```
 
-Values returned by your own implementations are returned exactly as you wrote them (not wrapped in mocks), so `toBe` against them keeps working. The types can't tell those apart from auto-mocked return values, so they still describe them as mocks: don't call mock methods on a function or object your implementation returned.
+Values returned by your own implementations are returned exactly as you wrote them (not wrapped in mocks), so `toBe` against them keeps working, and they're typed as their declared types rather than as mocks. Calls you don't provide return auto-mocks: reach into those with [`mocked()`](#return-values-and-mocked).
 
 ### Nested Partials
 
@@ -317,7 +437,7 @@ const repo = createMock<UserRepository>(undefined, { name: 'UserRepository' });
 repo.findById.mockReturnValueOnce({ id: 1, name: 'Alice' });
 
 const user = repo.findById(1);
-expect(user.name).toBe('Alice');
+expect(user?.name).toBe('Alice');
 ```
 
 ### Strict Mode
@@ -430,7 +550,7 @@ const service = {
 const service = createMock<MyService>();
 ```
 
-The API is intentionally identical to `@golevelup/ts-jest` to make migration seamless.
+The API is close to `@golevelup/ts-jest`'s, so migrating is mostly a matter of imports. The one difference in usage: call results are typed as declared, so reaching into an auto-mocked one takes [`mocked()`](#return-values-and-mocked).
 
 ## How It Works
 
@@ -453,7 +573,12 @@ This library is written in TypeScript and provides full type safety:
 - Type inference for mocked methods
 - Autocomplete for all properties and methods
 - Type checking for partial implementations
-- Proper typing for nested objects and return values
+- Accurate types for nested objects and call results: nothing is typed as a mock unless it is one (see [Type accuracy](docs/type-accuracy.md))
+
+## Documentation
+
+- [Type accuracy](docs/type-accuracy.md): what the types promise, why call results keep their declared types, and what types can't catch
+- [Runnable examples](docs/examples/), type-checked and run in CI: [when to use `mocked()`](docs/examples/vitest/when-to-use-mocked.test.ts) (also for [`node:test`](docs/examples/node/when-to-use-mocked.test.ts) and [Sinon](docs/examples/sinon/when-to-use-mocked.test.ts)), and [type accuracy](docs/examples/vitest/type-accuracy.test.ts)
 
 ## Development
 

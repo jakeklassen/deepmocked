@@ -137,14 +137,12 @@ type DefaultDepth = [1, 1, 1, 1, 1];
 /**
  * Helper type for mocked functions with depth-aware typing.
  *
- * At shallow depths (close to DefaultDepth): Uses full typing with Parameters<T>
- * and DeepMocked return types for good IDE support with simple interfaces.
+ * Calls return the function's declared return type, never a mock: a call returns an
+ * auto-mock only when it wasn't stubbed, and a type can't know that. Use `mocked()` to
+ * reach into an unstubbed call's auto-mock; it checks at runtime.
  *
  * At deeper depths (approaching 0): Falls back to permissive typing to avoid
  * TypeScript complexity explosion with heavily nested types like Kysely.
- *
- * This allows simple interfaces to remain fully typed while complex nested
- * types gracefully degrade to `any`.
  */
 type MockedFunctionWithDepth<
 	T extends AnyFunction,
@@ -155,15 +153,12 @@ type MockedFunctionWithDepth<
 		// oxlint-disable-next-line typescript/no-explicit-any -- permissive fallback for deep nesting
 		((...args: any[]) => any) & MockOf<M, AnyFunction>
 	: // At higher depths: use full typing for good DX
-		((
-			...args: Parameters<T>
-		) => DeepMockedValue<ReturnType<T>, DecrementDepth<D>, M>) &
-			MockOf<M, T>;
+		((...args: Parameters<T>) => ReturnType<T>) & MockOf<M, T>;
 
 /**
- * A value produced by calling (or awaiting) a mocked function. Unlike a property
- * value, it can itself be a function: an unstubbed call returns an auto-mocked
- * function, so a returned function type is mocked rather than mapped to `{}`.
+ * What `mocked()` returns for a value of type `T`. Unlike a property value, it can
+ * itself be a function (an unstubbed call returns an auto-mocked function), so a
+ * function type is mocked rather than mapped to `{}`.
  */
 type DeepMockedValue<T, D extends number[], M extends MockKind> =
 	IsAny<T> extends true
@@ -189,9 +184,11 @@ type MockedCallable<
 
 /**
  * Properties that should be excluded from mocking to prevent interference
- * with JavaScript runtime behavior (e.g., Promise detection).
+ * with JavaScript runtime behavior (e.g., Promise detection). Auto-mocks read
+ * `catch`/`finally` as undefined, so calling them on an unstubbed async call's result
+ * fails loudly instead of silently never running the handler.
  */
-type ExcludedMockProperties = 'then' | 'asymmetricMatch';
+type ExcludedMockProperties = 'then' | 'catch' | 'finally' | 'asymmetricMatch';
 
 /**
  * Depth-limited version of DeepMocked that stops recursing when depth reaches 0.
@@ -200,8 +197,10 @@ type ExcludedMockProperties = 'then' | 'asymmetricMatch';
  * query builders which have deeply nested generic overloads.
  *
  * Special handling:
- * - Promises: Returns Promise<DeepMocked<T>> instead of deeply mocking Promise itself
- * - Excludes 'then' and 'asymmetricMatch' to prevent interference with runtime behavior
+ * - Promises (as passed to `mocked()`): Promise<DeepMocked<T>> instead of deeply mocking
+ *   Promise itself. Promise-typed properties keep their declared type, like call results.
+ * - Excludes 'then', 'catch', 'finally' and 'asymmetricMatch' to prevent interference
+ *   with runtime behavior
  */
 type DeepMockedWithDepth<
 	T,
@@ -223,7 +222,7 @@ type DeepMockedWithDepth<
 						? T[K]
 						: NonNullable<T[K]> extends AnyFunction
 							? MockedCallable<NonNullable<T[K]>, D, M> | Nullish<T[K]>
-							: NonNullable<T[K]> extends Unmocked
+							: NonNullable<T[K]> extends Unmocked | Promise<unknown>
 								? T[K]
 								: NonNullable<T[K]> extends object
 									? | DeepMockedWithDepth<
@@ -246,10 +245,9 @@ type DeepMockedWithDepth<
  *
  * 2. Functions:
  *    - Typed as the library's mock type, so its Mock API is available
- *    - Return types are recursively DeepMocked (up to depth limit)
+ *    - Calls return the declared return type: a stubbed call returns your value, which
+ *      isn't a mock. `mocked(mock.getRepo())` reaches into an unstubbed call's auto-mock.
  *    - Optional and nullable functions keep `undefined`/`null`, so narrowing stays required
- *    - Functions returned from calls are mocked functions too
- *    - Example: `mock.getUser()` returns DeepMocked<User> with all Mock methods
  *
  * 3. Objects:
  *    - Recursively transformed to DeepMocked (up to depth limit)
@@ -274,6 +272,19 @@ export type MockOptions = {
 	/** If true, throws errors when calling unstubbed methods (default: false) */
 	strict?: boolean;
 };
+
+/**
+ * What `mocked(value)` returns: `value` typed as a deep mock. It throws unless `value`
+ * is really a mock, so this never adds a `null`/`undefined` case.
+ */
+export type Mocked<T, M extends MockKind> = DeepMockedValue<
+	NonNullable<T>,
+	DefaultDepth,
+	M
+>;
+
+/** Signature of the `mocked` function every adapter exports. */
+export type MockedHelper<M extends MockKind> = <T>(value: T) => Mocked<T, M>;
 
 /** Signature of the `createMock` function every adapter exports. */
 export type CreateMock<M extends MockKind> = <T extends object>(

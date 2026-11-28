@@ -1,4 +1,10 @@
-import type { AnyFunction, CreateMock, MockKind, MockOptions } from './types';
+import type {
+	AnyFunction,
+	CreateMock,
+	MockedHelper,
+	MockKind,
+	MockOptions,
+} from './types';
 
 /**
  * Everything the core needs to know about a mock library. Each adapter
@@ -201,6 +207,13 @@ export const createMockFactory = <M extends MockKind>(
 					return undefined;
 				}
 
+				// Missing `catch`/`finally` read as undefined, so calling them on an unstubbed
+				// async call's result (an auto-mock, not a Promise) throws instead of silently
+				// never running the handler
+				if ((prop === 'catch' || prop === 'finally') && !(prop in obj)) {
+					return undefined;
+				}
+
 				// Never auto-mock Symbol.toStringTag: assertion formatters (loupe, pretty-format)
 				// read it and coerce it to a string, which throws on an auto-mocked function and
 				// hides the real assertion failure. Real values (own or user-assigned) still work.
@@ -329,3 +342,46 @@ export const createMockFactory = <M extends MockKind>(
 		return createProxy(options.name ?? 'mock', tree, partial);
 	}) as CreateMock<M>;
 };
+
+/**
+ * Builds the `mocked` helper for a mock library: types a value as a deep mock after
+ * checking at runtime that it is one.
+ *
+ * Call results are typed as their declared type, because a stubbed call returns your
+ * value rather than a mock. When you know a call wasn't stubbed, `mocked()` gives you
+ * its auto-mock's Mock API back, and fails loudly if you were wrong.
+ *
+ * @param adapter - How to recognize the library's own mock functions
+ */
+export const createMockedHelper = <M extends MockKind>(
+	adapter: MockAdapter,
+): MockedHelper<M> =>
+	((value: unknown) => {
+		if (
+			(typeof value === 'object' || typeof value === 'function') &&
+			value !== null &&
+			(mocks.has(value) || adapter.isMock(value))
+		) {
+			return value;
+		}
+
+		const describe = (): string => {
+			if (typeof value === 'function') {
+				return `a function that isn't a mock (${value.name || 'anonymous'})`;
+			}
+
+			if (typeof value === 'object') {
+				return value === null ? 'null' : "an object that isn't a mock";
+			}
+
+			return typeof value === 'string'
+				? `the string ${JSON.stringify(value)}`
+				: `${typeof value} ${String(value as boolean | number | bigint | symbol | undefined)}`;
+		};
+		const received = describe();
+
+		throw new TypeError(
+			`mocked() expects a mock, but received ${received}. A stubbed call (partial ` +
+				`implementation, mockReturnValue, ...) returns your value, not a mock.`,
+		);
+	}) as MockedHelper<M>;

@@ -40,7 +40,12 @@
 			}
 		},
 		{
-			"files": ["src/node.test.ts", "src/sinon.test.ts"],
+			"files": [
+				"src/node.test.ts",
+				"src/sinon.test.ts",
+				"docs/examples/node/**",
+				"docs/examples/sinon/**"
+			],
 			"rules": {
 				"typescript/no-floating-promises": "off"
 			}

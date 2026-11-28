@@ -1,5 +1,5 @@
 // Type-checked by scripts/check-package.mjs against the packed tarball, as a consumer.
-import { createMock, type DeepMocked } from 'deepmocked/sinon';
+import { createMock, mocked, type DeepMocked } from 'deepmocked/sinon';
 import sinon from 'sinon';
 
 interface UserService {
@@ -12,9 +12,11 @@ export async function usage(): Promise<number> {
 		save: sinon.stub<[string], boolean>().returns(true),
 	});
 
+	mocked(await service.getUser(1)).load.returns(2);
+	mocked(await service.getUser.withArgs(2)(2)).load.returns(3);
 	service.getUser.resolves({ name: 'Ada', load: () => 1 });
+	// @ts-expect-error call results are typed as declared, not as mocks
 	(await service.getUser(1)).load.returns(2);
-	(await service.getUser.withArgs(2)(2)).load.returns(3);
 	sinon.assert.calledOnceWithExactly(service.getUser, 1);
 
 	// @ts-expect-error wrong argument type

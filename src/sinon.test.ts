@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import * as chai from 'chai';
-import { createMock, type DeepMocked } from 'deepmocked/sinon';
+import { createMock, mocked, type DeepMocked } from 'deepmocked/sinon';
 import sinon from 'sinon';
 import sinonChai from 'sinon-chai';
 
@@ -65,7 +65,7 @@ describe('createMock (sinon)', () => {
 		test('auto-mocks domain methods named like Sinon internals', () => {
 			// get/set/invoke exist on stubs but aren't public stub API
 			const repo = createMock<UserService>().repo;
-			const fromCall = createMock<{ make: () => Repo }>().make();
+			const fromCall = mocked(createMock<{ make: () => Repo }>().make());
 
 			repo.get(1);
 			fromCall.set(user);
@@ -371,12 +371,12 @@ describe('createMock (sinon)', () => {
 			void unsafe;
 		});
 
-		test('keeps deep return types through chained configuration', () => {
+		test('keeps types through chained configuration', () => {
 			const service = createMock<{
 				get: (id: number) => { f: () => number };
 			}>();
 
-			const viaWithArgs = service.get.withArgs(1)(1);
+			const viaWithArgs = mocked(service.get.withArgs(1)(1));
 			const viaReturns = service.get.returns({ f: () => 1 });
 			viaWithArgs.f();
 
@@ -393,10 +393,10 @@ describe('createMock (sinon)', () => {
 			void unsafe;
 		});
 
-		test('types functions returned from calls as stubs', () => {
+		test('types functions returned from calls via mocked()', () => {
 			const factory = createMock<{ make: () => (id: number) => string }>();
 
-			const made = factory.make();
+			const made = mocked(factory.make());
 			made.returns('made');
 
 			assert.equal(made(1), 'made');

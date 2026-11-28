@@ -32,7 +32,7 @@ jobs:
         run: pnpm run test
 
       - name: Test (node:test and Sinon adapters)
-        run: node --test src/node.test.ts src/sinon.test.ts
+        run: node --test src/node.test.ts src/sinon.test.ts docs/examples/node/*.test.ts docs/examples/sinon/*.test.ts
 
       - name: Check packed package as a consumer
         run: pnpm run check:package

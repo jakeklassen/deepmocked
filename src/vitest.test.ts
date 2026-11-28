@@ -3,7 +3,7 @@ import { inspect } from 'node:util';
 import type { Mock } from 'vitest';
 import { describe, expect, expectTypeOf, it, vi } from 'vitest';
 
-import { createMock } from './vitest';
+import { createMock, mocked } from './vitest';
 
 interface TestInterface {
 	someNum: number;
@@ -744,7 +744,7 @@ describe('Mocks', () => {
 
 			const mock = createMock<ExecutionContext>();
 
-			mock.switchToHttp().getRequest.mockImplementation(() => request);
+			mocked(mock.switchToHttp()).getRequest.mockImplementation(() => request);
 
 			const request1 = mock.switchToHttp().getRequest();
 			const request2 = mock.switchToHttp().getRequest();
@@ -770,7 +770,7 @@ describe('Mocks', () => {
 
 			const mock = createMock<Three>();
 
-			mock.getTwo().getOne().getNumber.mockReturnValueOnce(42);
+			mocked(mocked(mock.getTwo()).getOne()).getNumber.mockReturnValueOnce(42);
 
 			const result = mock.getTwo().getOne().getNumber();
 
@@ -845,15 +845,20 @@ describe('Mocks', () => {
 			expectTypeOf(mock.get).parameters.toEqualTypeOf<[id: number]>();
 		});
 
-		it('should type functions returned from calls as mocks', async () => {
+		it('should type functions returned from calls as their declared type', async () => {
 			const mock = createMock<{
 				factory: () => (id: number) => string;
 				load: () => Promise<(id: number) => string>;
 			}>();
 
-			const made = mock.factory();
+			expectTypeOf(mock.factory()).toEqualTypeOf<(id: number) => string>();
+			expectTypeOf(mock.load()).toEqualTypeOf<
+				Promise<(id: number) => string>
+			>();
+
+			const made = mocked(mock.factory());
 			made.mockReturnValue('made');
-			const loaded = await mock.load();
+			const loaded = mocked(await mock.load());
 			loaded.mockReturnValue('loaded');
 
 			expect(made(1)).toBe('made');
@@ -908,7 +913,7 @@ describe('Mocks', () => {
 				current: Cancellable;
 			}>();
 
-			const started = mock.start();
+			const started = mocked(mock.start());
 			started.cancel.mockReturnValue(undefined);
 			started.cancel();
 
@@ -999,7 +1004,7 @@ describe('Mocks', () => {
 			createMock<Reader>({ read: vi.fn(), maybe: createMock<Reader>().read });
 		});
 
-		it('should properly type mocked functions with DeepMocked return values', () => {
+		it('should type call results as declared, and mocked() as deep mocks', () => {
 			interface ExecutionContext {
 				switchToHttp: () => {
 					getRequest: () => { headers: { authorization: string } };
@@ -1008,8 +1013,13 @@ describe('Mocks', () => {
 
 			const mock = createMock<ExecutionContext>();
 
-			// Test that switchToHttp() returns a properly typed DeepMocked object
-			const httpContext = mock.switchToHttp();
+			// switchToHttp() returns its declared type: it may have been stubbed
+			expectTypeOf(mock.switchToHttp()).toEqualTypeOf<
+				ReturnType<ExecutionContext['switchToHttp']>
+			>();
+
+			// mocked() types it as a deep mock
+			const httpContext = mocked(mock.switchToHttp());
 			expectTypeOf(httpContext).toExtend<
 				ReturnType<ExecutionContext['switchToHttp']>
 			>();
@@ -1040,11 +1050,11 @@ describe('Mocks', () => {
 			const mock = createMock<Three>();
 
 			// Test nested calls are properly typed
-			const two = mock.getTwo();
+			const two = mocked(mock.getTwo());
 			expectTypeOf(two).toExtend<Two>();
 			expectTypeOf(two).toHaveProperty('getOne');
 
-			const one = two.getOne();
+			const one = mocked(two.getOne());
 			expectTypeOf(one).toExtend<One>();
 			expectTypeOf(one).toHaveProperty('getNumber');
 
@@ -1052,8 +1062,10 @@ describe('Mocks', () => {
 			expectTypeOf(one.getNumber).toExtend<Mock>();
 			expectTypeOf(one.getNumber).toHaveProperty('mockReturnValueOnce');
 
-			// Test that chained access works
-			expectTypeOf(mock.getTwo().getOne().getNumber).toExtend<Mock>();
+			// Without mocked(), chained calls keep their declared types
+			expectTypeOf(mock.getTwo().getOne().getNumber).toEqualTypeOf<
+				() => number
+			>();
 		});
 
 		it('should properly type optional functions', () => {
@@ -1122,85 +1134,86 @@ describe('Mocks', () => {
 	});
 
 	describe('depth boundary regression', () => {
-		// DefaultDepth = [1,1,1,1,1] (length 5).
-		// Each function call decrements depth by 1 for the return type.
+		// DefaultDepth = [1,1,1,1,1] (length 5). Each nested object property decrements it;
+		// calls don't, because they return their declared type.
 		//
 		// Boundary behavior:
 		//   D >= 2: MockedFunctionWithDepth uses full typing (Parameters<T>, Mock<T>)
 		//   D = 1:  MockedFunctionWithDepth falls back to permissive ((...args: any[]) => any) & Mock
 		//   D = 0:  DeepMockedWithDepth returns `any` entirely
-		//
-		// With 5 levels of depth, 4 levels of function chaining are fully typed.
-		// The 5th level's functions become permissive, and their return is `any`.
 
-		interface Depth5 {
+		interface Level5 {
 			value: number;
+			run: () => number;
 		}
-		interface Depth4 {
-			next: () => Depth5;
+		interface Level4 {
 			value: number;
+			run: () => number;
+			child: Level5;
 		}
-		interface Depth3 {
-			next: () => Depth4;
+		interface Level3 {
 			value: number;
+			run: () => number;
+			child: Level4;
 		}
-		interface Depth2 {
-			next: () => Depth3;
+		interface Level2 {
 			value: number;
+			run: () => number;
+			child: Level3;
 		}
-		interface Depth1 {
-			next: () => Depth2;
+		interface Level1 {
 			value: number;
+			run: () => number;
+			child: Level2;
 		}
-		interface DepthRoot {
-			next: () => Depth1;
+		interface Root {
 			value: number;
+			run: () => number;
+			child: Level1;
+			next: () => Root;
 		}
 
-		it('should be fully typed through 4 levels of function chaining', () => {
-			const mock = createMock<DepthRoot>();
+		it('should be fully typed through 4 levels of nested properties', () => {
+			const mock = createMock<Root>();
 
-			// Level 1 (D=4): fully typed
-			const d1 = mock.next();
-			expectTypeOf(d1.value).toBeNumber();
-			expectTypeOf(d1.next).toExtend<Mock>();
-
-			// Level 2 (D=3): fully typed
-			const d2 = d1.next();
-			expectTypeOf(d2.value).toBeNumber();
-			expectTypeOf(d2.next).toExtend<Mock>();
-
-			// Level 3 (D=2): fully typed
-			const d3 = d2.next();
-			expectTypeOf(d3.value).toBeNumber();
-			expectTypeOf(d3.next).toExtend<Mock>();
-
-			// Level 4 (D=1): primitives preserved, function still extends Mock
-			const d4 = d3.next();
-			expectTypeOf(d4.value).toBeNumber();
-			expectTypeOf(d4.next).toExtend<Mock>();
+			// D = 5 down to D = 2: fully typed
+			expectTypeOf(mock.run).returns.toBeNumber();
+			expectTypeOf(mock.child.run).returns.toBeNumber();
+			expectTypeOf(mock.child.child.run).returns.toBeNumber();
+			expectTypeOf(mock.child.child.child.run).returns.toBeNumber();
+			expectTypeOf(mock.child.child.child.run).toExtend<Mock>();
 		});
 
 		it('should degrade to permissive/any at depth boundary', () => {
-			const mock = createMock<DepthRoot>();
+			const mock = createMock<Root>();
 
-			// Chain to level 4 (D=1)
-			const d4 = mock.next().next().next().next();
-
-			// Level 5 function is permissive — still Mock, but return is any
-			const d5 = d4.next();
-			expectTypeOf(d5).toBeAny();
+			// D = 1: functions are permissive, still Mock, but return any
+			expectTypeOf(mock.child.child.child.child.run()).toBeAny();
+			expectTypeOf(mock.child.child.child.child.run).toExtend<Mock>();
+			// D = 0: any
+			expectTypeOf(mock.child.child.child.child.child).toBeAny();
 		});
 
 		it('should preserve primitives at all depths including near boundary', () => {
-			const mock = createMock<DepthRoot>();
+			const mock = createMock<Root>();
 
-			// Primitives should be typed at every level, even D=1
 			expectTypeOf(mock.value).toBeNumber();
-			expectTypeOf(mock.next().value).toBeNumber();
-			expectTypeOf(mock.next().next().value).toBeNumber();
-			expectTypeOf(mock.next().next().next().value).toBeNumber();
-			expectTypeOf(mock.next().next().next().next().value).toBeNumber();
+			expectTypeOf(mock.child.value).toBeNumber();
+			expectTypeOf(mock.child.child.value).toBeNumber();
+			expectTypeOf(mock.child.child.child.value).toBeNumber();
+			expectTypeOf(mock.child.child.child.child.value).toBeNumber();
+		});
+
+		it('should not spend depth on calls', () => {
+			const mock = createMock<Root>();
+
+			expectTypeOf(
+				mock.next().next().next().next().next(),
+			).toEqualTypeOf<Root>();
+			// mocked() starts a fresh depth budget
+			expectTypeOf(
+				mocked(mock.next().next().next().next().next()).run,
+			).toExtend<Mock<() => number>>();
 		});
 	});
 });

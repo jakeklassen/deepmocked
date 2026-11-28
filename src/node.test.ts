@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, mock, test } from 'node:test';
 import { inspect } from 'node:util';
 
-import { createMock, type DeepMocked } from 'deepmocked/node';
+import { createMock, mocked, type DeepMocked } from 'deepmocked/node';
 
 interface User {
 	id: number;
@@ -39,7 +39,7 @@ describe('createMock (node:test)', () => {
 		test('returns nested auto-mocks from unstubbed calls', () => {
 			const service = createMock<UserService>();
 
-			const rows = service.repo.query().rows;
+			const rows = mocked(service.repo.query()).rows;
 			rows();
 
 			assert.equal(typeof rows, 'function');
@@ -275,10 +275,10 @@ describe('createMock (node:test)', () => {
 			});
 		});
 
-		test('types functions returned from calls as mocks', () => {
+		test('types functions returned from calls via mocked()', () => {
 			const factory = createMock<{ make: () => (id: number) => string }>();
 
-			const made = factory.make();
+			const made = mocked(factory.make());
 			made.mock.mockImplementation((id) => id.toFixed());
 
 			assert.equal(made(2), '2');
@@ -334,7 +334,7 @@ describe('createMock (node:test)', () => {
 		test('keeps the mock API on deeply mocked return values', async () => {
 			const service = createMock<UserService>();
 
-			const rows = service.repo.query().rows;
+			const rows = mocked(service.repo.query()).rows;
 			const profile = (await service.getUser(1)).profile;
 			rows();
 

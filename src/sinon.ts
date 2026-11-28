@@ -1,9 +1,14 @@
 import sinon, { type SinonStub } from 'sinon';
 
-import { createMockFactory, type MockAdapter } from './core/create-mock';
+import {
+	createMockedHelper,
+	createMockFactory,
+	type MockAdapter,
+} from './core/create-mock';
 import type {
 	AnyFunction,
 	DeepMocked as CoreDeepMocked,
+	Mocked as CoreMocked,
 	MockKind,
 	MockOptions,
 	PartialFuncReturn as CorePartialFuncReturn,
@@ -143,8 +148,9 @@ interface SinonMockKind extends MockKind {
 }
 
 /**
- * A deeply mocked `T`: every function is a Sinon stub, and nested objects and
- * function return values are deeply mocked too (up to 5 levels).
+ * A deeply mocked `T`: every function is a Sinon stub,
+ * and nested objects are deeply mocked too (up to 5 levels). Calls return their
+ * declared type: see `mocked()`.
  */
 export type DeepMocked<T> = CoreDeepMocked<T, SinonMockKind>;
 
@@ -363,7 +369,8 @@ const sinonAdapter: MockAdapter = {
  * Features:
  * - All properties and methods are automatically mocked
  * - Nested properties are also deeply mocked (e.g., `mock.user.address.city`)
- * - Function return values are automatically mocked and awaitable
+ * - Unstubbed calls return auto-mocks (awaitable); calls are typed by their declared
+ *   return type, so use `mocked()` to reach into an unstubbed call's auto-mock
  * - Supports mock composition: pass existing stubs or mocks as partial values
  * - All functions are Sinon stubs: `returns`, `resolves`, `withArgs`, `calledWith`, ...
  *
@@ -394,3 +401,19 @@ export const createMock: <T extends object>(
 	partial?: PartialFuncReturn<T>,
 	options?: MockOptions,
 ) => DeepMocked<T> = createMockFactory<SinonMockKind>(sinonAdapter);
+
+/**
+ * Types `value` as a deep mock, after checking at runtime that it is one.
+ *
+ * Calls on a mock return their declared type, because a stubbed call returns your own
+ * value, not a mock. When a call wasn't stubbed it returns an auto-mock; `mocked()`
+ * gives you its Sinon mock API back, and throws if the value isn't a mock after all.
+ *
+ * @example
+ * ```typescript
+ * const ctx = createMock<ExecutionContext>();
+ * mocked(ctx.switchToHttp()).getRequest.returns(request);
+ * ```
+ */
+export const mocked: <T>(value: T) => CoreMocked<T, SinonMockKind> =
+	createMockedHelper<SinonMockKind>(sinonAdapter);
