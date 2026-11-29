@@ -40,6 +40,12 @@
 			}
 		},
 		{
+			"files": ["**/*.test.ts", "test/package/**"],
+			"rules": {
+				"typescript/no-meaningless-void-operator": "off"
+			}
+		},
+		{
 			"files": [
 				"src/node.test.ts",
 				"src/sinon.test.ts",
